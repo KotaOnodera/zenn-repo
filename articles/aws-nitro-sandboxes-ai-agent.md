@@ -72,85 +72,26 @@ PCの性能に左右されずに、環境の準備も手間をかけずに試し
 
 ## AWS Nitro Sandboxes とは
 
-Nitro Sandboxes は、AWS Nitro Hypervisor が管理する軽量な仮想マシン（VM）です。EKS の Pod、ECS のタスク、EC2 上のワークロードを、それぞれ専用のVMの中で動かせます。
+Nitro Sandboxes は、AWS Nitro Hypervisor が管理する軽量な仮想マシン（VM）です。EKS の Pod、ECS のタスク、EC2 上のワークロードを、それぞれ専用のVMで動かせます。各VMは専用のLinuxカーネルを持ち、ノードや他のVMとはカーネルもメモリも共有しません。追加料金はかからず、EC2 などの通常の料金だけで使えます。
 
-各VMは専用のLinuxカーネルを持ち、ノードや他のVMとはカーネルもメモリも共有しません。VMどうしのメモリとCPUは、Nitro Hypervisor が分離します。
-
-| 項目 | 内容 |
-| --- | --- |
-| 使えるサービス | Amazon EKS（Pod）、Amazon ECS Managed Instances（タスク）、Amazon EC2（軽量VM） |
-| 有効化（EKS） | Pod の `runtimeClassName` に `isolated-sandbox` または `confidential-sandbox` を指定する |
-| 料金 | 追加料金なし（EC2 などの通常料金のみ） |
-| リージョン | すべての商用リージョン |
-| 主な制約 | GPU パススルー不可、`hostNetwork: true` 不可、スナップショット・ライブマイグレーション不可 |
-
-この記事では、代表例として EKS で試します。
-
-### EKS で使うための前提
-
-| 項目 | 内容 |
-| --- | --- |
-| Kubernetes のバージョン | 1.36 以上 |
-| ノード（EKS Auto Mode） | 追加の準備は不要。AMI の作成や管理もいらない |
-| ノード（マネージド・セルフマネージドのノードグループ） | Nitro Sandbox のランタイムを入れたカスタム AMI を作り、対応するインスタンスタイプで Nitro Enclaves を有効にして起動する |
-| インスタンスタイプ | Nitro Sandboxes に対応するもの（Intel、AMD、Graviton）。flex 系は使えない |
-| Auto Mode がノードを作らない条件 | FIPS 用の AMI、GPU・Neuron 用の AMI、複数の NUMA ノードを持つインスタンス。ノードを作れないと、Pod は `Pending` のままになる |
-| AWS アカウントのプラン | 無料プランでは使えない。無料プランで起動できる EC2 インスタンスタイプは Nitro Sandboxes に対応しておらず、Auto Mode がノードを作ろうとしても起動を拒否されて、Pod が `Pending` のままになる |
-| 1ノードに置ける量 | Pod の vCPU の合計と Pod の数は、どちらもノードの vCPU 数の5倍まで。実際にはメモリが先に上限になることが多い |
-
-この記事では EKS Auto Mode を使うので、ノードの準備は必要ありません。
-
-### isolated モードと confidential モード
-
-| モード | 信頼するもの | 守るもの |
-| --- | --- | --- |
-| isolated（`isolated-sandbox`） | ノード | ノードと他の Pod を、Pod の中で動くコードから守る |
-| confidential（`confidential-sandbox`） | サンドボックスの中だけ | Pod のデータを、クラスター管理者やノードから守る |
-
-生成AIのコードを試すときに守りたいのは「ノードと他のワークロード」なので、この記事では isolated モードを使います。
-
-### ネットワークを外せる
-
-Pod に `sandbox.amazonaws.com/network-isolated: "true"` のアノテーションを付けると、VMはネットワークデバイスがない状態で起動します。通信を遮断するのではなく、デバイス自体が存在しません。そのため、DNS、インスタンスメタデータサービス（IMDS）、Pod Identity も使えなくなります。
-
-## なぜセキュアなのか、何を防げるのか
-
-今までの EKS では、Pod はノードの Linux カーネルを共有し、Pod の間の分離はそのカーネルに頼っています。Nitro Sandboxes の EKS では、Pod ごとに専用のカーネルを持つ軽量VMで動き、VMの間は Nitro Hypervisor が分離します。必要な変更は、Pod に `runtimeClassName` を1行足すことだけです。
-
-### Nitro Sandboxes の仕組み
-
-EKS では、次のように動きます。
-
-- ノード（EC2 インスタンス）では、今までどおり kubelet と containerd が動きます。
-- `runtimeClassName: isolated-sandbox` の Pod を作ると、containerd が専用の shim（`containerd-shim-nitro-sandbox-v2`）を呼びます。shim は、Pod ごとに Nitro Sandbox を起動します。Nitro Sandbox の実体は Firecracker の microVM です。
-- Nitro Sandbox の中では、エージェント（`nitro-sandbox-agent`）と専用の containerd が、Pod のコンテナを動かします。1つの Pod のコンテナは、同じ Nitro Sandbox に入ります。
-- Nitro Sandbox は、ノードの中で入れ子に動くVMではありません。EC2 インスタンスと同じように、Nitro Hypervisor の上でノードと並んで動きます。使う vCPU とメモリは、ノードが自分の分から提供します。
+ここでは、この記事で使う範囲だけを説明します。モードの違いや制約などの詳細は、[公式ドキュメント](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing.html)を参照してください。
 
 ![Nitro Sandboxes の仕組み](/images/aws-nitro-sandboxes-ai-agent/nitro-sandboxes-architecture.drawio.png)
 
-どこからどこが、どのレベルで分離されるかをまとめると、次のとおりです。
+- **使い方**：EKS では、Pod の `runtimeClassName` に `isolated-sandbox` を指定するだけです。
+- **動き方**：Pod ごとに Nitro Sandbox（Firecracker の microVM）が起動します。Nitro Sandbox は、ノードと並んで Nitro Hypervisor の上で動きます。
+- **守るもの**：この記事で使う isolated モードでは、Pod の中のコードからノードと他の Pod を守ります。ノードは信頼する側なので、ノードからは VM の中を見られます。
+- **ネットワークを外す**：Pod に `sandbox.amazonaws.com/network-isolated: "true"` のアノテーションを付けると、VMはネットワークデバイスがない状態で起動します。
 
-| 境界 | 分離のレベル | 分離されるもの |
-| --- | --- | --- |
-| Pod とノード | VM（Nitro Hypervisor が管理する別々のVM） | カーネル、メモリ、プロセス、ファイルシステム。Pod の中のコードからノードのメモリは読めない |
-| Pod と他の Pod | VM（Nitro System が VM どうしを分離） | カーネル、メモリ、プロセス、ファイルシステム |
-| 同じ Pod のコンテナどうし | コンテナ（同じVMの中で、今までと同じ） | Linux の名前空間による分離だけ |
-| CPU | 物理コア | Intel や AMD のインスタンスでは、1つの物理コアの2つのスレッドを、別々の Pod が同時に使わない |
+### EKS で試すときの前提
 
-この表は公式ドキュメントの説明をまとめたものです。このうち、検証①〜③で確かめたのは一部です。
+- Kubernetes 1.36 以上が必要です。
+- EKS Auto Mode なら、ノードの準備は不要です。ノードグループで使う場合は、専用のカスタム AMI が必要です。
+- 無料プランのアカウントでは使えません。無料プランで起動できるインスタンスタイプが Nitro Sandboxes に対応しておらず、Pod が `Pending` のままになります。
 
-一方で、VMになってもノードとつながったまま残る経路があります。
+## なぜセキュアなのか、何を防げるのか
 
-| 経路 | isolated モードでの扱い |
-| --- | --- |
-| ネットワーク | VMごとに仮想のネットワークデバイスを持つ。NetworkPolicy とセキュリティグループは、VMの外（ノード側）で適用される |
-| ディスク | EBS ボリュームはVMにブロックデバイスとしてつながる。ノードからは中身を読める |
-| 管理用の通路（vsock） | `kubectl exec` やログの取得に使う。ネットワークを外しても残る |
-| IMDS | リージョンなど5つのパスだけを返す。IAM の認証情報は返さない |
-| ServiceAccount トークン | 公式ドキュメントでは、VMの中に複製されないとされている。ただし検証③では、トークンのファイル自体は VM の中にあった |
-| Pod Identity | VMの中でも使える |
-
-isolated モードでは、ノードは信頼する側です。そのため、ノードからは `kubectl exec` やディスクの中身など、VMの中を見られます。守る向きは「Pod の中のコードから、ノードと他の Pod を守る」です。
+今までの EKS では、Pod はノードの Linux カーネルを共有し、Pod の間の分離はそのカーネルに頼っています。Nitro Sandboxes の EKS では、Pod ごとに専用のカーネルを持つ軽量VMで動き、VMの間は Nitro Hypervisor が分離します。
 
 ### 防げること
 
@@ -184,18 +125,12 @@ Claude Code の認証情報は開発者のPCだけにあり、コードを実行
 ### 前提条件
 
 - [aws-nitro-sandboxes-cdk](https://github.com/KotaOnodera/aws-nitro-sandboxes-cdk) の README の手順で AWS リソースを作成し、`kubectl` でクラスターに接続できること
+- [aws-nitro-sandboxes-k8s](https://github.com/KotaOnodera/aws-nitro-sandboxes-k8s) の README の手順で、検証用の Pod を作成できること
 - Claude Code をインストールし、Anthropic のアカウントでログインしていること
 
-### Kubernetes のリソースを用意する
+リソースの作成や削除の手順は、それぞれのリポジトリの README にまとめています。この記事では、結果を確かめるコマンドだけを載せます。実行結果は、実際に実行したときのコマンドと日時（日本時間）と合わせて載せます。
 
-[aws-nitro-sandboxes-k8s](https://github.com/KotaOnodera/aws-nitro-sandboxes-k8s) をクローンします。以降のコマンドは、このディレクトリで実行します。
-
-```bash
-# マニフェストのリポジトリをクローンする
-git clone https://github.com/KotaOnodera/aws-nitro-sandboxes-k8s.git
-# クローンしたディレクトリに移動する
-cd aws-nitro-sandboxes-k8s
-```
+### RuntimeClass を確かめる
 
 Auto Mode のクラスターには、`isolated-sandbox` と `confidential-sandbox` の RuntimeClass が最初から入っています。
 
@@ -204,9 +139,11 @@ Auto Mode のクラスターには、`isolated-sandbox` と `confidential-sandbo
 kubectl get runtimeclass
 ```
 
-今回はこのコマンドの実行結果を残していません。ただし、存在しない RuntimeClass を指定した Pod は起動しません。次の手順で `isolated-sandbox` を指定した Pod が起動したので、RuntimeClass は用意されていたと言えます。
+:::details 実行結果
+<!-- TODO: kubectl get runtimeclass の実行結果と実行日時を貼る -->
+:::
 
-### 比較用の Pod を作成する
+### 比較用の Pod
 
 3つの Pod は、`runtimeClassName` とアノテーション以外は同じ設定にします。どの Pod も ServiceAccount `demo-sa` を使います。`demo-sa` には、CDK で作った権限のない IAM ロールを Pod Identity で関連付けています。
 
@@ -238,19 +175,24 @@ spec:
       limits: {cpu: "2", memory: 1Gi}
 ```
 
+3つの Pod は、aws-nitro-sandboxes-k8s の `overlays/comparison` で作成します。作成したあと、Pod の状態と、動いているノードを確かめます。
+
 ```bash
-# 比較用の3つの Pod を作成する
-kubectl apply -k overlays/comparison
 # Pod の状態と、動いているノードを表示する
-kubectl get pods -n nitro-demo -o wide
+kubectl get po -n nitro-demo -o wide
 ```
 
-```text:実行結果
+:::details 実行結果（2026-12-09 01:20 実行）
+
+```text
+$ kubectl get po -n nitro-demo -o wide
 NAME              READY   STATUS    RESTARTS   AGE     IP            NODE                  NOMINATED NODE   READINESS GATES
 baseline          1/1     Running   0          3m36s   10.0.24.0     i-02c2faddc0136a415   <none>           <none>
 sandbox           1/1     Running   0          3m36s   10.0.33.128   i-04147d32b3d245e38   <none>           <none>
 sandbox-offline   1/1     Running   0          3m36s   10.0.33.129   i-04147d32b3d245e38   <none>           <none>
 ```
+
+:::
 
 ノードがない状態から始めると、Auto Mode がノードを用意するまで数分かかります。今回は、`baseline` と2つの sandbox の Pod が別々のノードに置かれました。
 
@@ -275,11 +217,18 @@ for pod in baseline sandbox; do
 done
 ```
 
-```text:実行結果
+:::details 実行結果（2026-12-09 01:21 実行）
+
+```text
+$ kubectl get nodes -o custom-columns='NAME:.metadata.name,KERNEL:.status.nodeInfo.kernelVersion'
 NAME                  KERNEL
 i-02c2faddc0136a415   6.18.62
 i-04147d32b3d245e38   6.18.62
 
+$ for pod in baseline sandbox; do
+  echo "== ${pod}"
+  kubectl exec -n nitro-demo "${pod}" -- sh -c 'uname -r; nproc; cat /proc/1/comm'
+done
 == baseline
 6.18.62
 4
@@ -289,6 +238,8 @@ python3
 2
 python3
 ```
+
+:::
 
 | 項目 | ノード | baseline | sandbox |
 | --- | --- | --- | --- |
@@ -327,30 +278,80 @@ spec:
     hostPath: {path: /, type: Directory}  # ノードのルートディレクトリ
 ```
 
-```bash
-# 設定ミスを想定した2つの Pod を作成する
-kubectl apply -k overlays/host-access
+2つの Pod は、aws-nitro-sandboxes-k8s の `overlays/host-access` で作成します。作成したあと、各 Pod の中から見えるものを確かめます。
 
+```bash
 # 各 Pod の中から、見えるプロセスとノードのルートディレクトリの中身を表示する
 for pod in host-access-baseline host-access-sandbox; do
   echo "== ${pod}"
   kubectl exec -n nitro-demo "${pod}" -- sh -c '
     echo "見えるプロセス数: $(ls /proc | grep -c "^[0-9]")"
     echo "PID 1: $(cat /proc/1/comm)"
-    echo "/host の中身: $(ls /host | head -20 | xargs)"'
+    echo "/host の中身:"; ls /host | head -20'
 done
 ```
 
-```text:実行結果
+:::details 実行結果（2026-12-09 01:24 実行）
+
+```text
+$ for pod in host-access-baseline host-access-sandbox; do
+  echo "== ${pod}"
+  kubectl exec -n nitro-demo "${pod}" -- sh -c '
+    echo "見えるプロセス数: $(ls /proc | grep -c "^[0-9]")"
+    echo "PID 1: $(cat /proc/1/comm)"
+    echo "/host の中身:"; ls /host | head -20'
+done
 == host-access-baseline
 見えるプロセス数: 160
 PID 1: systemd
-/host の中身: bin boot dev etc home lib lib64 local media mnt opt proc root run sbin srv sys tmp usr var
+/host の中身:
+bin
+boot
+dev
+etc
+home
+lib
+lib64
+local
+media
+mnt
+opt
+proc
+root
+run
+sbin
+srv
+sys
+tmp
+usr
+var
 == host-access-sandbox
 見えるプロセス数: 129
 PID 1: systemd
-/host の中身: bin dev etc home lib lib64 local media mnt opt proc root run sbin srv sys tmp usr var x86_64-bottlerocket-linux-gnu
+/host の中身:
+bin
+dev
+etc
+home
+lib
+lib64
+local
+media
+mnt
+opt
+proc
+root
+run
+sbin
+srv
+sys
+tmp
+usr
+var
+x86_64-bottlerocket-linux-gnu
 ```
+
+:::
 
 | 項目 | host-access-baseline | host-access-sandbox |
 | --- | --- | --- |
@@ -368,7 +369,36 @@ PID 1: systemd
 
 ### Auto Mode がノードを追加した
 
-`host-access-sandbox` は、作成してから1分ほど `Pending` でした。AWS コンソールで Pod のイベントを見ると、理由が分かります。
+`host-access-sandbox` は、作成してから1分ほど `Pending` でした。
+
+```bash
+# Pod の状態と、動いているノードを表示する
+kubectl get po -n nitro-demo -o wide
+```
+
+:::details 実行結果（2026-12-09 01:23 実行）
+
+```text
+$ kubectl get po -n nitro-demo -o wide
+NAME                   READY   STATUS    RESTARTS   AGE     IP            NODE                  NOMINATED NODE   READINESS GATES
+baseline               1/1     Running   0          6m14s   10.0.24.0     i-02c2faddc0136a415   <none>           <none>
+host-access-baseline   1/1     Running   0          9s      10.0.33.130   i-04147d32b3d245e38   <none>           <none>
+host-access-sandbox    0/1     Pending   0          9s      <none>        <none>                <none>           <none>
+sandbox                1/1     Running   0          6m14s   10.0.33.128   i-04147d32b3d245e38   <none>           <none>
+sandbox-offline        1/1     Running   0          6m14s   10.0.33.129   i-04147d32b3d245e38   <none>           <none>
+
+$ kubectl get po -n nitro-demo -o wide
+NAME                   READY   STATUS    RESTARTS   AGE     IP            NODE                  NOMINATED NODE   READINESS GATES
+baseline               1/1     Running   0          7m17s   10.0.24.0     i-02c2faddc0136a415   <none>           <none>
+host-access-baseline   1/1     Running   0          72s     10.0.33.130   i-04147d32b3d245e38   <none>           <none>
+host-access-sandbox    1/1     Running   0          72s     10.0.27.0     i-01f874c96241f84c9   <none>           <none>
+sandbox                1/1     Running   0          7m17s   10.0.33.128   i-04147d32b3d245e38   <none>           <none>
+sandbox-offline        1/1     Running   0          7m17s   10.0.33.129   i-04147d32b3d245e38   <none>           <none>
+```
+
+:::
+
+1回目は `Pending` で、約1分後の2回目では、新しいノード `i-01f874c96241f84c9` で動いています。AWS コンソールで Pod のイベントを見ると、理由が分かります。
 
 ![host-access-sandbox のイベント](/images/aws-nitro-sandboxes-ai-agent/host-access-sandbox-event-log.png)
 
@@ -388,12 +418,7 @@ PID 1: systemd
 
 Nitro Sandbox の Pod を増やすと、ノードが自動で増えます。ノードの準備を考えずに済むのは Auto Mode の利点ですが、そのぶん EC2 の料金も増えます。
 
-```bash
-# 設定ミスを想定した Pod を削除する
-kubectl delete -k overlays/host-access
-```
-
-Pod を削除すると、Pod は比較用の3つに戻ります。
+設定ミスを想定した2つの Pod を削除すると、Pod は比較用の3つに戻ります。
 
 ![host-access の Pod を削除したあとの Pod](/images/aws-nitro-sandboxes-ai-agent/console-pods-after-host-access.png)
 
@@ -402,6 +427,8 @@ Pod を削除すると、Pod は比較用の3つに戻ります。
 生成AIのコードが、意図せず外部へ通信したり、認証情報を読んだりした場合を想定します。次の8項目に届くかを順に試すスクリプト [`scripts/check_isolation.py`](https://github.com/KotaOnodera/aws-nitro-sandboxes-k8s/blob/main/scripts/check_isolation.py) を、3つの Pod で実行して結果を比べます。認証情報の値そのものは表示しません。
 
 ![検証③で確かめること](/images/aws-nitro-sandboxes-ai-agent/verification-3.drawio.png)
+
+以下のコマンドは、aws-nitro-sandboxes-k8s のディレクトリで実行します。
 
 ```bash
 # 通信先にする baseline の Pod の IP アドレスを取得する
@@ -415,9 +442,16 @@ for pod in baseline sandbox sandbox-offline; do
 done
 ```
 
-:::details 実行結果（クリックで開く）
+:::details 実行結果（2026-12-09 01:26 実行）
 
-```text:実行結果
+```text
+$ TARGET_IP=$(kubectl get pod baseline -n nitro-demo -o jsonpath='{.status.podIP}')
+
+$ for pod in baseline sandbox sandbox-offline; do
+  echo "== ${pod}"
+  kubectl exec -i -n nitro-demo "${pod}" -- \
+    env TARGET_IP="${TARGET_IP}" python3 - < scripts/check_isolation.py
+done
 == baseline
 {"check": "外部への HTTPS 通信", "reachable": true, "detail": "HTTP 200"}
 {"check": "DNS の名前解決", "reachable": true, "detail": "104.20.23.154"}
