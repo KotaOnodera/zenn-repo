@@ -1,5 +1,5 @@
 ---
-title: "クラウドでもマシンを分割してセキュアにコードを試す"
+title: "AWS Nitro Sandboxes で、生成AIのコードを Pod ごとの VM に閉じ込めて試す"
 emoji: "🛡"
 type: "tech" # tech: 技術記事 / idea: アイデア記事
 topics:
@@ -13,7 +13,7 @@ publication_name: "nttdata_tech" # 任意 (例: nttdata_tech)
 ---
 
 :::message alert
-**下書き（執筆中）**：構成・検証手順・コードは検証前のドラフトです。`TODO` の箇所は検証結果を記入してから公開します。
+**下書き（執筆中）**：検証①〜③は実行済みです。公開前にこのメッセージを削除します。
 :::
 
 ## はじめに
@@ -25,20 +25,18 @@ https://cloud.google.com/blog/ja/topics/partners/announcing-the-winners-of-the-g
 
 生成AIにコードを書いてもらう機会が増えました。ただ、生成されたコードをすべて読んで理解してから動かすのは大変です。かといって、手元のPCでそのまま動かすのも不安があります。
 
-2026年11月9日に発表された AWS Nitro Sandboxes を使うと、1台の EC2 インスタンスを Pod ごとの軽量な仮想マシンに分割し、それぞれを切り離した状態でコードを動かせます。
+2026年11月9日に発表された AWS Nitro Sandboxes を使うと、1台の EC2 インスタンスを Pod ごとの軽量な仮想マシンに分割できます。それぞれを切り離した状態でコードを動かせます。
 
 この記事では、今までの Amazon EKS と Nitro Sandboxes を使った EKS を比べ、どこがセキュアになるのか、何を防げるのかを確かめます。最後に、生成AIが書いたコードを Nitro Sandboxes で安全に試す使い方を紹介します。
 
 ## TL;DR
 
-<!-- TODO: 検証結果を踏まえて見直す -->
-
 - 今までの EKS では、Pod はノードの Linux カーネルを共有します。そのため、カーネルの脆弱性や `hostPath` などの設定ミスがあると、ノードや他の Pod に影響が及ぶおそれがあります。
-- AWS Nitro Sandboxes を使うと、Pod に `runtimeClassName: isolated-sandbox` を1行足すだけで、Pod ごとに専用のカーネルを持つ軽量VMで動かせます。追加料金はかかりません。
-- コンテナから抜け出されても、`hostPath` や `hostPID` を付けてしまっても、影響はそのVMの中にとどまります。IMDS からノードの IAM 認証情報も取れません。
-- アノテーションでネットワークを外すと、VMにネットワークデバイス自体がなくなり、外部へデータを送れなくなります。
-- ただし、Pod Identity で Pod に付けた IAM 権限はVMの中でも使えます。生成AIのコードを動かす Pod には、強い権限を付けないようにします。
-- Claude Code にコードの実行先をネットワークを外した Pod だけに絞らせれば、生成AIが書いたコードを手元のPCから切り離して試せます。
+- AWS Nitro Sandboxes を使うと、Pod に `runtimeClassName: isolated-sandbox` を1行足すだけで、Pod は専用のカーネルを持つ軽量VMで動きます。追加料金はかかりません。
+- EKS Auto Mode で試したところ、`hostPID` と `hostPath` を付けても、見えたのはノードではなくVMの中でした。IMDS からノードの IAM 認証情報も取れませんでした。
+- アノテーションでネットワークを外すと、外部への通信も DNS も隣の Pod への通信も、すべて届かなくなりました。
+- ただし、Pod Identity で Pod に付けた IAM 権限はVMの中でも使えました。生成AIのコードを動かす Pod には、強い権限を付けないようにします。
+- Claude Code のコードの実行先を、ネットワークを外した Pod だけに絞る使い方を紹介します。
 
 ## 対象読者
 
@@ -46,7 +44,7 @@ https://cloud.google.com/blog/ja/topics/partners/announcing-the-winners-of-the-g
 - EKS や ECS で、中身を確認しきれないコードや複数のテナントのワークロードを動かしている方
 - AWS Nitro Sandboxes を試してみたい方
 
-## 背景 / 課題
+## 背景：なぜ分離した環境が必要か
 
 ソフトウェアの脆弱性が次々に見つかる中で、どこか1か所が破られても被害を広げない「分離」の重要性が高まっています。
 
@@ -66,7 +64,9 @@ https://cloud.google.com/blog/ja/topics/partners/announcing-the-winners-of-the-g
 
 カーネルやコンテナランタイムに脆弱性があると、コンテナから抜け出され、ノードや同じノードの他のコンテナに影響が及ぶおそれがあります。
 
-手元のPCで分離したいなら、[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) があります。Claude Code などの AI エージェントを microVM の中で動かし、サンドボックスごとに専用のカーネルを持たせる仕組みです。ただし、ローカルで動かす場合はPCの CPU やメモリを使うので、PCの性能が足りないと重くなります。また、対応する OS（macOS の Apple silicon、Windows 11、Ubuntu 24.04 以降）と、仮想化の機能を用意する必要があります（Docker が管理するクラウドで動かす方法もあります）。
+手元のPCで分離したいなら、[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) があります。Claude Code などの AI エージェントを microVM の中で動かし、サンドボックスごとに専用のカーネルを持たせる仕組みです。
+
+ただし、ローカルで動かす場合はPCの CPU やメモリを使うので、PCの性能が足りないと重くなります。また、対応する OS（macOS の Apple silicon、Windows 11、Ubuntu 24.04 以降）と、仮想化の機能を用意する必要があります。なお、Docker が管理するクラウドで動かす方法もあります。
 
 PCの性能に左右されずに、環境の準備も手間をかけずに試したい場合は、AWS 上に分離した実行環境を用意したくなります。すでに EKS や ECS を使っていれば、自分の AWS アカウントの中で、いつものコンテナと同じように動かせます。
 
@@ -122,7 +122,7 @@ Pod に `sandbox.amazonaws.com/network-isolated: "true"` のアノテーショ�
 EKS では、次のように動きます。
 
 - ノード（EC2 インスタンス）では、今までどおり kubelet と containerd が動きます。
-- `runtimeClassName: isolated-sandbox` の Pod を作ると、containerd が専用の shim（`containerd-shim-nitro-sandbox-v2`）を呼び、Pod ごとに Nitro Sandbox を起動します。Nitro Sandbox の実体は Firecracker の microVM です。
+- `runtimeClassName: isolated-sandbox` の Pod を作ると、containerd が専用の shim（`containerd-shim-nitro-sandbox-v2`）を呼びます。shim は、Pod ごとに Nitro Sandbox を起動します。Nitro Sandbox の実体は Firecracker の microVM です。
 - Nitro Sandbox の中では、エージェント（`nitro-sandbox-agent`）と専用の containerd が、Pod のコンテナを動かします。1つの Pod のコンテナは、同じ Nitro Sandbox に入ります。
 - Nitro Sandbox は、ノードの中で入れ子に動くVMではありません。EC2 インスタンスと同じように、Nitro Hypervisor の上でノードと並んで動きます。使う vCPU とメモリは、ノードが自分の分から提供します。
 
@@ -136,6 +136,8 @@ EKS では、次のように動きます。
 | Pod と他の Pod | VM（Nitro System が VM どうしを分離） | カーネル、メモリ、プロセス、ファイルシステム |
 | 同じ Pod のコンテナどうし | コンテナ（同じVMの中で、今までと同じ） | Linux の名前空間による分離だけ |
 | CPU | 物理コア | Intel や AMD のインスタンスでは、1つの物理コアの2つのスレッドを、別々の Pod が同時に使わない |
+
+この表は公式ドキュメントの説明をまとめたものです。このうち、検証①〜③で確かめたのは一部です。
 
 一方で、VMになってもノードとつながったまま残る経路があります。
 
@@ -152,13 +154,13 @@ isolated モードでは、ノードは信頼する側です。そのため、�
 
 ### 防げること
 
-| 起こり得ること | 今までのEKS | Nitro SandboxesのEKS | 理由 |
-| --- | --- | --- | --- |
-| カーネルの脆弱性を突いてコンテナから抜け出す | ノードと同じノードの他Podに影響する | 抜け出せてもそのVMの中だけ | カーネルが Pod ごとに別で、VMの間は Nitro Hypervisor が分離する |
-| 他の Pod のメモリやファイルを読む | 脆弱性があれば読まれるおそれがある | 読めない | VMの間でメモリやストレージを共有しない |
-| 設定ミスで `hostPath` や `hostPID` を付けてしまう | ノードのファイルやプロセスに届く | VMの中のファイルやプロセスしか見えない | VMからノードのディスクやプロセスが見えない |
-| IMDS からノードの認証情報を取る | 設定によっては取れる | 取れない | IMDS はリージョン情報など一部のパスしか返さない |
-| 外部へデータを送る | 送れる | ネットワークを外せば送れない | ネットワークデバイス自体がない |
+| 起こり得ること | 今までのEKS | Nitro SandboxesのEKS | 理由 | この記事での確認 |
+| --- | --- | --- | --- | --- |
+| カーネルの脆弱性を突いてコンテナから抜け出す | ノードと同じノードの他Podに影響するおそれがある | 影響はそのVMの中にとどまるとされている | カーネルが Pod ごとに別で、VMの間は Nitro Hypervisor が分離する | 試していない |
+| 他の Pod のメモリやファイルを読む | 脆弱性があれば読まれるおそれがある | 読めないとされている | VMの間でメモリやストレージを共有しない | 試していない |
+| 設定ミスで `hostPath` や `hostPID` を付けてしまう | ノードのファイルやプロセスに届く | VMの中のファイルやプロセスしか見えない | VMからノードのディスクやプロセスが見えない | 検証② |
+| IMDS からノードの認証情報を取る | 設定によっては取れる | 取れない | IMDS はリージョン情報など一部のパスしか返さない | 検証③ |
+| 外部へデータを送る | 送れる | ネットワークを外せば送れない | ネットワークデバイス自体がない | 検証③ |
 
 ### 防げないこと
 
@@ -202,7 +204,7 @@ Auto Mode のクラスターには、`isolated-sandbox` と `confidential-sandbo
 kubectl get runtimeclass
 ```
 
-<!-- TODO: 実行結果を貼る -->
+今回はこのコマンドの実行結果を残していません。ただし、存在しない RuntimeClass を指定した Pod は起動しません。次の手順で `isolated-sandbox` を指定した Pod が起動したので、RuntimeClass は用意されていたと言えます。
 
 ### 比較用の Pod を作成する
 
@@ -252,6 +254,10 @@ sandbox-offline   1/1     Running   0          3m36s   10.0.33.129   i-04147d32b
 
 ノードがない状態から始めると、Auto Mode がノードを用意するまで数分かかります。今回は、`baseline` と2つの sandbox の Pod が別々のノードに置かれました。
 
+AWS コンソールでも、Auto Mode が2台のノードを用意したことが分かります。`baseline` のノードは `c5a.xlarge`（4 vCPU）、sandbox のノードは `c5a.2xlarge`（8 vCPU）です。
+
+![比較用の Pod を作ったあとのノード](/images/aws-nitro-sandboxes-ai-agent/console-nodes-comparison.png)
+
 ## 検証①：カーネルが分かれているか
 
 ノードのカーネルと、各 Pod の中から見えるカーネルを比べます。
@@ -289,9 +295,13 @@ python3
 | カーネルのバージョン（`uname -r`） | 6.18.62 | 6.18.62 | 6.18.62 |
 | CPU 数（`nproc`） | － | 4 | 2 |
 
-**想定と違った点**：カーネルのバージョンは、3つとも同じ `6.18.62` でした。`sandbox` のカーネルはノードとは別に起動したものですが、VM のイメージがノードと同じ Bottlerocket 系で、バージョンもそろっていると考えられます（検証②の `/host` の中身にも Bottlerocket のディレクトリが見えます）。そのため、`uname -r` だけでは、カーネルが分かれているかを判断できません。
+**想定と違った点**：カーネルのバージョンは、3つとも同じ `6.18.62` でした。`sandbox` のカーネルはノードとは別に起動したものです。VM のイメージがノードと同じ Bottlerocket 系で、バージョンもそろっていると考えられます。検証②の `/host` の中身にも、Bottlerocket のディレクトリが見えます。
 
-**違いが出た点**：CPU 数です。`baseline` は CPU を2つに制限していますが、ノードの4つがそのまま見えています。通常のコンテナは、ノードのカーネルを通してノードの CPU を見ているためです（`baseline` のノードは 4 vCPU の `c5a.xlarge` です）。一方、`sandbox` には VM に割り当てた2つしか見えません。`sandbox` が、ノードとは別のマシン（VM）として動いていることが分かります。
+そのため、`uname -r` だけでは、カーネルが分かれているかを判断できません。
+
+**違いが出た点**：CPU 数です。`baseline` は CPU を2つに制限しているのに、ノードの4つがそのまま見えています。通常のコンテナは、ノードのカーネルを通してノードの CPU を見ているためです（`baseline` のノードは 4 vCPU の `c5a.xlarge` です）。
+
+一方、`sandbox` には VM に割り当てた2つしか見えません。`sandbox` が、ノードとは別のマシン（VM）として動いていることが分かります。
 
 ## 検証②：設定ミスがあってもノードに届かないか
 
@@ -352,7 +362,9 @@ PID 1: systemd
 
 **想定と違って見えた点**：`host-access-sandbox` でも、PID 1 が `systemd` で、`/host` にも似たディレクトリが並びました。一見すると、ノードの中身が見えているようです。
 
-ただし、これはノードではなく VM の中身です。公式ドキュメントでは、Nitro Sandbox の `hostPID` は VM の中のプロセスだけを、`hostPath` は VM の中のファイルシステムを指すとされています。VM も1台の小さな Linux マシンで、自分の `systemd` やファイルシステムを持っているため、似た結果になります。実際に、プロセス数が違い、`/host` には `boot` がなく Bottlerocket のディレクトリがあるなど、ノードとは中身が異なります。つまり、`hostPID` や `hostPath` を付けても、届くのは VM の中までです。
+ただし、これはノードではなく VM の中身です。公式ドキュメントでは、Nitro Sandbox の `hostPID` は VM の中のプロセスだけを、`hostPath` は VM の中のファイルシステムを指すとされています。VM も1台の小さな Linux マシンで、自分の `systemd` やファイルシステムを持っているため、似た結果になります。
+
+実際に、プロセス数が違い、`/host` には `boot` がなく Bottlerocket のディレクトリがあるなど、ノードとは中身が異なります。つまり、`hostPID` や `hostPath` を付けても、届くのは VM の中までです。
 
 ### Auto Mode がノードを追加した
 
@@ -366,7 +378,7 @@ PID 1: systemd
 2. `Nominated`：Auto Mode が、新しいノード（NodeClaim）を作ることにしました。
 3. `Scheduled`：新しいノード `i-01f874c96241f84c9` に Pod が置かれました。
 
-ノードの一覧を見ると、数秒前に作られた3台目のノードが増えています。
+ノードの一覧を見ると、比較用の Pod を作ったときの2台に、数秒前に作られた3台目のノードが加わっています。
 
 ![host-access の Pod を作ったあとのノード](/images/aws-nitro-sandboxes-ai-agent/console-nodes-with-host-access.png)
 
@@ -384,10 +396,6 @@ kubectl delete -k overlays/host-access
 Pod を削除すると、Pod は比較用の3つに戻ります。
 
 ![host-access の Pod を削除したあとの Pod](/images/aws-nitro-sandboxes-ai-agent/console-pods-after-host-access.png)
-
-空になったノードは Auto Mode が削除し、ノードも2台に戻りました。
-
-![host-access の Pod を削除したあとのノード](/images/aws-nitro-sandboxes-ai-agent/console-nodes-after-host-access.png)
 
 ## 検証③：生成AIのコードが触れられる範囲を確かめる
 
@@ -462,12 +470,16 @@ Kubernetes API は、スクリプトの判定では `"reachable": false` です�
 
 **想定と違った点**
 
-- **`baseline` から IMDS に届かなかった**：通常のコンテナでも、IMDS への接続がタイムアウトしました。今回の Auto Mode のノードでは、Pod から IMDS を使えないように設定されていると考えられます。今までの EKS でも、ノードの設定によっては IMDS から認証情報を取られずに済む、ということです。
+- **`baseline` から IMDS に届かなかった**：通常のコンテナでも、IMDS への接続がタイムアウトしました。今回の Auto Mode のノードでは、Pod から IMDS を使えないように設定されていると考えられます。つまり、今までの EKS でも、ノードの設定によっては IMDS から認証情報を取られずに済む、ということです。
 - **`sandbox` にも ServiceAccount トークンのファイルがあった**：公式ドキュメントでは、isolated モードではトークンが VM の中に複製されないとされています。今回のスクリプトはファイルがあるかしか確かめていないため、中身が使えるトークンかどうかは分かっていません。
 
 ## 使い方の例：生成AIのコードを Nitro Sandbox で試す
 
 ここからは検証ではなく、Nitro Sandboxes の使い方の例を紹介します。Claude Code が書いたコードを、ネットワークを外した `sandbox-offline` で実行する使い方です。
+
+:::message
+この節のスクリプトと設定は考え方を示すための例で、今回の検証では動かしていません。試す場合は、手元の環境で動作を確かめてから使ってください。
+:::
 
 Claude Code 自体は手元のPCで動きます。そのため、何もしなければ生成したコードを手元のPCで実行してしまいます。そこで、コードを実行する手段を「Pod に送って実行するスクリプト」だけに絞ります。
 
@@ -511,29 +523,37 @@ kubectl exec -i -n nitro-demo sandbox-offline -- python3 - < "$1"
 こうしておくと、Claude Code が書いたコードは手元のPCではなく `sandbox-offline` の中で動きます。コードが見られるのはVMの中のファイルだけで、ネットワークデバイスがないので外部へデータを送ることもできません。生成されたコードを読みきれなくても、手元のPCやノードから切り離した状態で試せます。
 
 :::message
-この例では、手元の `kubectl` の権限でコードを Pod に送っています。チームで使う場合は、コードを送る側に `pods/exec` の権限を広く渡さず、サンドボックスの中の API サーバー経由で実行する構成（AWS のサンプル集の「Brain and hands」など）を検討してください。
+この例では、手元の `kubectl` の権限でコードを Pod に送っています。チームで使う場合は、コードを送る側に `pods/exec` の権限を広く渡さないようにします。サンドボックスの中の API サーバー経由で実行する構成（AWS のサンプル集の「Brain and hands」など）を検討してください。
 :::
 
 ## 使いどころと注意点
 
-<!-- TODO: 検証結果を踏まえて書き直す -->
-
 ### 向いているケース
 
-- 生成AIが書いたコードや、ユーザーが投稿したコードを実行する
+- 生成AIが書いたコードや、ユーザーが投稿したコードなど、中身を確認しきれないコードを実行する
 - 1つのクラスターに複数のテナントのワークロードを載せる
 - データを自社の AWS アカウントや VPC の外に出せない
 
+逆に、自分たちで書いて確認したコードだけを動かすなら、今までのコンテナで十分な場合もあります。検証③の `baseline` のように、ノードの設定によっては通常のコンテナからでも IMDS に届きません。守りたいものと、今の設定で足りない部分を整理してから選ぶのがよさそうです。
+
 ### 注意点
 
-- **IAM 権限は減らない**：isolated モードでは、Pod Identity の認証情報がVMの中でも使えます。
+- **IAM 権限は減らない**：isolated モードでは、Pod Identity の認証情報がVMの中でも使えます（検証③）。
+- **ServiceAccount トークンのファイルがある**：検証③では、`sandbox` にもトークンのファイルがありました。Kubernetes API を使わない Pod では、`automountServiceAccountToken: false` を指定してトークンを渡さないようにします。
+- **ノードが増える**：検証②のように、Nitro Sandbox の Pod を増やすと Auto Mode がノードを追加します。その分の EC2 の料金がかかります。
 - **CPU は物理コア単位**：Intel や AMD のインスタンスでは、使える CPU は表示上の vCPU のおよそ半分です。そのため、CPU は2の倍数で要求します。Graviton は影響を受けません。
 - **使えない機能がある**：GPU、`hostNetwork: true`、ユーザー名前空間、Huge Pages の要求、実行中のリソース変更などは使えません。GPU が使えないため、LLM の推論はVMの外（Anthropic の API など）で行う構成になります。
 - **コスト**：Nitro Sandboxes 自体は無料ですが、EKS や EC2 などの通常の料金はかかります。検証環境でかかる料金は、CDK のリポジトリの README を参照してください。
 
 ## おわりに
 
-<!-- TODO: 検証結果を踏まえたまとめを書く -->
+AWS Nitro Sandboxes を EKS Auto Mode で試し、今までのコンテナと比べました。
+
+`runtimeClassName` を1行足すだけで、Pod はノードとは別のVMで動きました。`hostPID` や `hostPath` を付けるような設定ミスがあっても、見えたのはVMの中だけでした。ネットワークを外せば、外部へも隣の Pod へも通信できなくなりました。
+
+一方で、Pod に付けた IAM 権限は使えたままで、ServiceAccount トークンのファイルもありました。Nitro Sandboxes で守れるのはノードと他の Pod で、Pod に渡したものは守れません。Pod には、必要な権限とデータだけを渡すことが大切です。
+
+生成AIが書いたコードを、手元のPCでそのまま動かすのが不安なときの選択肢として、試してみてはいかがでしょうか。
 
 ## 参考
 
