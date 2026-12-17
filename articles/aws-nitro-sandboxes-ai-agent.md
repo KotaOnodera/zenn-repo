@@ -8,7 +8,8 @@ topics:
   - "security"
   - "claudecode"
   - "AIエージェント"
-published: true
+published: false
+publication_name: "nttdata_tech"
 ---
 
 この記事は [AIハッカソン・もぐもぐ勉強会 X Tokenomics Advent Calendar 2026](https://adventar.org/calendars/13052) の11日目の記事です。
