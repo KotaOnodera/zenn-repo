@@ -15,7 +15,7 @@ publication_name: "nttdata_tech"
 この記事は [AIハッカソン・もぐもぐ勉強会 X Tokenomics Advent Calendar 2026](https://adventar.org/calendars/13052) の11日目の記事です。
 
 ## はじめに
-エンジニアの方もエンジニアではない方も、こんにちは。これまでは金融業界で SRE としてGoogle CloudのプロジェクトにJoinしていましたが、最近プロジェクトが変わり、Amazon Web Services (AWS) に挑戦しています。
+エンジニアの方もエンジニアではない方も、こんにちは。これまでは金融業界で SRE としてGoogle CloudのプロジェクトにJoinしていましたが、最近プロジェクトが変わり、Amazon Web Services （AWS） に挑戦しています。
 先日は[Google Cloud Partner Top Engineer 2027](
 https://cloud.google.com/blog/ja/topics/partners/announcing-the-winners-of-the-google-cloud-partner-top-engineer-2027-award-program) に選出していただきました！
 
@@ -27,7 +27,7 @@ https://zenn.dev/nttdata_tech/articles/559c73895cd9f2
 
 AWS にも、同じように VM で分ける仕組みがあります。2026年11月9日に発表された AWS Nitro Sandboxes を使うと、1台の EC2 インスタンスを Pod ごとの軽量な仮想マシンに分割できます。それぞれを切り離した状態でコードを動かせます。
 
-この記事では、今までの Amazon EKS と Nitro Sandboxes を使った EKS を比べ、どこがセキュアになるのか、何を防げるのかを検証していきます。最後に、生成AIが書いたコードを Nitro Sandboxes で安全に試す使い方を紹介します(これは検証していないので使い方紹介に留めます)。
+この記事では、今までの Amazon EKS と Nitro Sandboxes を使った EKS を比べ、どこがセキュアになるのか、何を防げるのかを検証していきます。最後に、生成AIが書いたコードを Nitro Sandboxes で安全に試す使い方を紹介します（これは検証していないので使い方紹介に留めます）。
 
 ## TL;DR
 
@@ -89,7 +89,7 @@ Nitro Sandboxes は、AWS Nitro Hypervisor が管理する軽量な仮想マシ�
 
 - **使い方**：EKS では、Pod の `runtimeClassName` に `isolated-sandbox` を指定するだけです。
 - **動き方**：Pod ごとに Nitro Sandbox（Firecracker の microVM）が起動します。Nitro Sandbox は、ノードと並んで Nitro Hypervisor の上で動きます。
-- **死守するもの**：この記事で使う isolated モードでは、Pod の中のコードからノードと他の Pod を守ります。
+- **保護するもの**：この記事で使う isolated モードでは、Pod の中のコードからノードと他の Pod を守ります。
 - **ネットワークを外す**：Pod に `sandbox.amazonaws.com/network-isolated: "true"` のアノテーションを付けると、VMはネットワークデバイスがない状態で起動します。
 
 ![Nitro Sandboxes の仕組み](/images/aws-nitro-sandboxes-ai-agent/nitro-sandboxes-architecture.drawio.png)
@@ -98,7 +98,7 @@ Nitro Sandboxes は、AWS Nitro Hypervisor が管理する軽量な仮想マシ�
 
 - Kubernetes 1.36 以上が必要です。
 - EKS Auto Mode なら、ノードの準備は不要です。ノードグループで使う場合は、専用のカスタム AMI が必要です。
-- 無料プランのアカウントでは使えません。無料プランで起動できるインスタンスタイプが Nitro Sandboxes に対応しておらず、Pod が `Pending` のままになります。(私は最初、無料プランのアカウントで実行しましたが失敗しました)
+- 無料プランのアカウントでは使えません。無料プランで起動できるインスタンスタイプが Nitro Sandboxes に対応しておらず、Pod が `Pending` のままになります。（私は最初、無料プランのアカウントで実行しましたが失敗しました）
 
 ## なぜセキュアなのか、何を防げるのか
 
@@ -116,7 +116,7 @@ Nitro Sandboxes は、AWS Nitro Hypervisor が管理する軽量な仮想マシ�
 
 | 起こり得ること | Nitro SandboxesのEKS | 理由 | 対策 | この記事での確認 |
 | --- | --- | --- | --- | --- |
-| Pod に付けた IAM 権限を使われる | 使える | isolated モードでは、Pod Identity の認証情報をVMの中からも取得できる | 生成AIのコードを動かす Pod には、強い権限を付けない(前述の通り一般的ですが) | 検証③ |
+| Pod に付けた IAM 権限を使われる | 使える | isolated モードでは、Pod Identity の認証情報をVMの中からも取得できる | 生成AIのコードを動かす Pod には、強い権限を付けない（前述の通り一般的ですが） | 検証③ |
 | ネットワークありの Pod から外部と通信される | 通信できる | ネットワークを外さない場合は、VMにもネットワークデバイスがある | ネットワークを外すか、NetworkPolicy で通信先を絞る | 検証③ |
 | Pod に渡したデータを読まれる | 読める | Pod に入れたファイルや環境変数は、その中で動くコードから見える | 実行に必要なデータだけを渡す | 試していない |
 
