@@ -108,6 +108,43 @@ npx zenn --version
 npx zenn --help
 ```
 
+## 文章のチェック（textlint）
+
+記事の誤字や読みにくい文を、[textlint](https://textlint.org/) で確認します。`npm ci` で一緒にインストールされます。
+
+1本の記事だけ確認する:
+
+```sh
+npx textlint articles/<スラッグ>.md
+```
+
+すべての記事を確認する:
+
+```sh
+npm run lint:text
+```
+
+自動で直せる指摘を直す（直したあとに差分を確認してください）:
+
+```sh
+npm run lint:text:fix
+```
+
+規則は `.textlintrc.json` で設定しています。
+
+- 規則のセットは [textlint-rule-preset-ja-technical-writing](https://github.com/textlint-ja/textlint-rule-preset-ja-technical-writing) です。
+- 次の3つの規則は、このリポジトリの記事の書き方に合わないので外しています。
+  - `no-exclamation-question-mark`（「！」「？」を使わない）
+  - `no-mix-dearu-desumasu`（箇条書きを「である」調にする）
+  - `ja-no-mixed-period`（文末を「。」で終える。箇条書きや表で引っかかるため）
+- 意図して残す箇所は、1行の HTML コメントで指摘を止められます。Zenn では、1行のコメントは表示されません。
+
+```md
+<!-- textlint-disable -->
+指摘を止めたい文
+<!-- textlint-enable -->
+```
+
 ## 参考
 
 - https://zenn.dev/zenn/articles/zenn-cli-guide

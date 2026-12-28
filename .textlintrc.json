@@ -1,0 +1,12 @@
+{
+  "filters": {
+    "comments": true
+  },
+  "rules": {
+    "preset-ja-technical-writing": {
+      "no-exclamation-question-mark": false,
+      "no-mix-dearu-desumasu": false,
+      "ja-no-mixed-period": false
+    }
+  }
+}

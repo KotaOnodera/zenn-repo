@@ -4,6 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "lint:text": "textlint \"articles/**/*.md\"",
+    "lint:text:fix": "textlint --fix \"articles/**/*.md\"",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "repository": {
@@ -19,6 +21,11 @@
   },
   "homepage": "https://github.com/KotaOnodera/zenn-repo#readme",
   "dependencies": {
-    "zenn-cli": "^0.4.5"
+    "zenn-cli": "^0.5.18"
+  },
+  "devDependencies": {
+    "textlint": "^16.1.4",
+    "textlint-filter-rule-comments": "^1.3.0",
+    "textlint-rule-preset-ja-technical-writing": "^12.1.0"
   }
 }
